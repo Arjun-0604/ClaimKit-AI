@@ -1,0 +1,14 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: light; }
+
+html, body { background: #f8fafc; color: #0b1f3a; }
+body { font-feature-settings: "cv02", "cv03", "cv04", "cv11"; -webkit-font-smoothing: antialiased; }
+
+mark.source-highlight { background: #fde68a; color: inherit; padding: 1px 2px; border-radius: 3px; box-shadow: 0 0 0 2px #fde68a; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

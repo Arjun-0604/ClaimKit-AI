@@ -1,0 +1,36 @@
+# Render Blueprint for ClaimKit AI FastAPI backend.
+# Deploy frontend separately on Vercel with Root Directory = claimkit-ai/frontend.
+services:
+  - type: web
+    name: claimkit-ai-api
+    runtime: python
+    rootDir: claimkit-ai/backend
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.10"
+      - key: ALLOW_DEMO_MODE
+        value: "false"
+      - key: AI_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-2.0-flash
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OCR_PROVIDER
+        value: tesseract
+      - key: STORAGE_PROVIDER
+        value: supabase
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: case-documents
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
