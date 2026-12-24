@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import Header, HTTPException, status
@@ -20,33 +21,68 @@ class CurrentUser:
     demo: bool = False
 
 
-def get_current_user(authorization: str | None = Header(default=None)) -> CurrentUser:
-    """Resolve the caller.
+@lru_cache(maxsize=4)
+def _jwk_client(jwks_url: str):
+    import jwt
 
-    - SUPABASE_JWT_SECRET set  -> a valid Supabase access token is REQUIRED.
-    - SUPABASE_JWT_SECRET empty -> demo mode (single shared user), only if ALLOW_DEMO_MODE is true.
-    """
-    if settings.supabase_jwt_secret:
-        if not authorization or not authorization.lower().startswith("bearer "):
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing bearer token")
-        token = authorization.split(" ", 1)[1].strip()
+    return jwt.PyJWKClient(jwks_url, cache_keys=True, lifespan=300)
+
+
+def _decode_supabase_jwt(token: str) -> dict:
+    import jwt
+
+    try:
+        header = jwt.get_unverified_header(token)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token") from exc
+
+    alg = header.get("alg")
+    if alg == "ES256" and settings.supabase_url:
+        jwks_url = f"{settings.supabase_url}/auth/v1/.well-known/jwks.json"
+        issuer = f"{settings.supabase_url}/auth/v1"
         try:
-            import jwt  # PyJWT
+            signing_key = _jwk_client(jwks_url).get_signing_key_from_jwt(token)
+            return jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=["ES256"],
+                audience="authenticated",
+                issuer=issuer,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token") from exc
 
-            claims = jwt.decode(
+    if alg == "HS256" and settings.supabase_jwt_secret:
+        try:
+            return jwt.decode(
                 token,
                 settings.supabase_jwt_secret,
                 algorithms=["HS256"],
                 audience="authenticated",
             )
-        except Exception as exc:  # noqa: BLE001 - any failure means unauthenticated
+        except Exception as exc:  # noqa: BLE001
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token") from exc
+
+    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token")
+
+
+def get_current_user(authorization: str | None = Header(default=None)) -> CurrentUser:
+    """Resolve the caller.
+
+    - SUPABASE_JWT_SECRET set or demo mode disabled -> a valid Supabase access token is REQUIRED.
+    - SUPABASE_JWT_SECRET empty and ALLOW_DEMO_MODE=true -> demo mode (single shared user).
+    """
+    if settings.supabase_jwt_secret or not settings.demo_mode_allowed:
+        if not settings.supabase_jwt_secret and not settings.supabase_url:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Authentication is not configured")
+        if not authorization or not authorization.lower().startswith("bearer "):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing bearer token")
+        token = authorization.split(" ", 1)[1].strip()
+        claims = _decode_supabase_jwt(token)
         sub = claims.get("sub")
         if not sub:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token has no subject")
         return CurrentUser(id=str(sub), email=str(claims.get("email", "")))
-    if not settings.demo_mode_allowed:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Authentication is not configured")
     return CurrentUser(id=DEMO_USER_ID, email="demo@claimkit.local", demo=True)
 
 

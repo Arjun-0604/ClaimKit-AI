@@ -1,7 +1,8 @@
 """Evidence gap analysis and the documentation completeness score."""
 from __future__ import annotations
 
-from app.models.schemas import DocType, Document, Finding, GapItem, GapReport, new_id
+from app.models.schemas import DocType, Document, Finding, GapItem, GapPageRef, GapReport, new_id
+from app.services.classification import detect_evidence_sections
 
 # key, label, weight, doc types that satisfy it, suggestion when missing
 _REQUIRED: list[tuple[str, str, int, set[DocType], str]] = [
@@ -16,21 +17,49 @@ _REQUIRED: list[tuple[str, str, int, set[DocType], str]] = [
 FORMULA = (
     "Completeness score = sum of weights of evidence categories found: "
     + ", ".join(f"{label.split(' (')[0]} {w}" for _, label, w, _, _ in _REQUIRED)
-    + " (total 100). A category counts as found when at least one uploaded document is classified into it."
+    + " (total 100). A category counts as found when at least one uploaded document or document section is classified into it."
 )
 DISCLAIMER = "This score measures how complete your documentation is. It is NOT a probability of winning a dispute or legal case."
 
 
 def analyze_gaps(docs: list[Document]) -> GapReport:
+    sections_by_doc = {d.id: detect_evidence_sections(d) for d in docs}
     items: list[GapItem] = []
     score = 0
     for key, label, weight, types, suggestion in _REQUIRED:
-        matching = [d.id for d in docs if d.doc_type in types]
-        found = bool(matching)
+        matching_ids: list[str] = []
+        page_refs: list[GapPageRef] = []
+        for d in docs:
+            matched_sections = [s for s in sections_by_doc[d.id] if s["doc_type"] in types]
+            if matched_sections:
+                matching_ids.append(d.id)
+                for s in matched_sections:
+                    page_refs.append(
+                        GapPageRef(
+                            document_id=d.id,
+                            filename=d.filename,
+                            page=int(s["page"]),
+                            quote=str(s.get("quote", "")),
+                        )
+                    )
+            elif d.doc_type in types:
+                matching_ids.append(d.id)
+                page_refs.append(GapPageRef(document_id=d.id, filename=d.filename, page=1, quote=""))
+
+        found = bool(matching_ids)
         if found:
             score += weight
-        items.append(GapItem(key=key, label=label, weight=weight, status="found" if found else "missing", document_ids=matching,
-                             suggestion="" if found else suggestion))
+        items.append(
+            GapItem(
+                key=key,
+                label=label,
+                weight=weight,
+                status="found" if found else "missing",
+                document_ids=matching_ids,
+                page_refs=page_refs,
+                suggestion="" if found else suggestion,
+            )
+        )
     return GapReport(items=items, score=score, formula=FORMULA, disclaimer=DISCLAIMER)
 
 

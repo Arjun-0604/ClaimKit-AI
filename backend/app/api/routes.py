@@ -275,14 +275,20 @@ def get_case_summary(case_id: str, user: CurrentUser = Depends(get_current_user)
     events = repo.list_events(case.id)
 
     grounded = [f for f in facts if f.char_start is not None and f.char_end is not None]
+    verified = [f for f in facts if f.status in {"verified", "user_corrected"}]
     unverified = [f for f in facts if f.status == "unverified"]
+    seller_claims = [f for f in facts if f.status == "seller_claim"]
+    user_claims = [f for f in facts if f.status == "user_claim"]
     contradictions = [f for f in findings if f.type != "missing_evidence" and f.severity == "high"]
     missing = [i for i in gaps.items if i.status == "missing"]
 
     trust = {
         "facts_total": len(facts),
         "facts_grounded": len(grounded),
+        "facts_verified": len(verified),
         "unverified_count": len(unverified),
+        "seller_claim_count": len(seller_claims),
+        "user_claim_count": len(user_claims),
         "contradiction_count": len(contradictions),
         "readiness_score": gaps.score,
     }
@@ -299,18 +305,22 @@ def get_case_summary(case_id: str, user: CurrentUser = Depends(get_current_user)
         return {"source": ai.name, **ai_summary, "trust": trust}
 
     # Deterministic offline English fallback (never invents anything outside the verified ledger).
+    status_breakdown = (
+        f"({len(verified)} verified, {len(user_claims) + len(seller_claims)} party claims, "
+        f"{len(unverified)} unverified)"
+    )
     if contradictions:
         headline = f"{len(contradictions)} contradiction(s) detected against source records"
         exec_text = (
-            f"ClaimKit AI verified {len(grounded)} of {len(facts)} extracted facts against original documents "
+            f"{len(grounded)} of {len(facts)} extracted facts are source-grounded {status_breakdown} "
             f"for {case.title}. {len(contradictions)} high-severity contradiction(s) were flagged where "
             "statements conflict with primary records."
         )
     else:
         headline = "No high-severity contradictions detected across uploaded records"
         exec_text = (
-            f"ClaimKit AI verified {len(grounded)} of {len(facts)} extracted facts against original documents "
-            f"for {case.title}. Current evidence readiness score is {gaps.score}/100."
+            f"{len(grounded)} of {len(facts)} extracted facts are source-grounded {status_breakdown} "
+            f"for {case.title}. Current documentation completeness score is {gaps.score}/100."
         )
 
     next_steps = [f"Upload {i.label.lower()}: {i.suggestion}" if i.suggestion else f"Upload {i.label.lower()}." for i in missing[:3]]

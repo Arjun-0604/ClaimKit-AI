@@ -52,6 +52,32 @@ def normalize_value(field: str, value: str) -> Optional[str]:
 
 TYPED_FIELDS = DATE_FIELDS | {"purchase_amount", "warranty_duration_months"}
 
+_REF_CODE_ONLY = re.compile(r"^(?:[A-Z]{2,10}-)*RESP-\d+$|^(?:[A-Z]{2,10}-)*CMP-\d+$|^DEMO-(?:CMP|SELLER-RESP|ORD)-\S+$", re.I)
+
+
+def is_plausible_value(field: str, value: str) -> bool:
+    """Semantic quality check so truncated fragments or mis-matched IDs are never marked verified."""
+    v = value.strip()
+    if not v:
+        return False
+    if field == "payment_reference":
+        # Must look like a real reference (at least 6 chars, contains at least one digit, not a word fragment).
+        return len(v) >= 6 and any(ch.isdigit() for ch in v) and " " not in v
+    if field == "payment_method":
+        # Concise method (e.g. UPI, Credit Card, NEFT, Net Banking), never a multi-sentence paragraph.
+        return 2 <= len(v) <= 45 and len(v.split()) <= 5 and "\n" not in v
+    if field == "seller_name":
+        if len(v) < 2 or len(v) > 100 or "\n" in v:
+            return False
+        if _REF_CODE_ONLY.match(v) or re.match(r"^(?:RESP|CMP|ORD|INV)-\d+$", v, re.I):
+            return False
+        return any(ch.isalpha() for ch in v)
+    if field == "product_name":
+        return 2 <= len(v) <= 120 and "\n" not in v and any(ch.isalpha() for ch in v)
+    if field in {"invoice_number", "order_id"}:
+        return len(v) >= 4 and any(ch.isdigit() for ch in v) and " " not in v
+    return True
+
 
 def build_fact(pages: list[str], **kwargs) -> tuple[Optional[Fact], Optional[str]]:
     """Validate and ground a candidate fact. Returns (fact, None) or (None, reason_for_rejection)."""

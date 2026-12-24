@@ -44,7 +44,22 @@ export default function GapsPage() {
               {it.status === "found" ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-verified" aria-label="Found" /> : <Circle className="mt-0.5 h-5 w-5 shrink-0 text-warn" aria-label="Missing" />}
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2"><p className="font-medium text-navy-900">{it.label}</p><Badge tone={it.status === "found" ? "verified" : "warn"}>{it.status === "found" ? "Found" : "Missing"}</Badge><span className="text-xs text-slate-400">weight {it.weight}</span></div>
-                {it.status === "found" ? <p className="text-sm text-slate-500">{it.document_ids.map(name).join(", ")}</p> : <p className={cn("text-sm text-slate-600")}>{it.suggestion}</p>}
+                {it.status === "found" ? (
+                  it.page_refs && it.page_refs.length > 0 ? (
+                    <div className="mt-1 space-y-1 text-sm text-slate-500">
+                      {it.page_refs.map((pr, idx) => (
+                        <p key={`${pr.document_id}-${pr.page}-${idx}`}>
+                          <span className="font-medium text-slate-700">{pr.filename}</span> · page {pr.page}
+                          {pr.quote ? <span className="ml-1 text-xs text-slate-400">(“{pr.quote}”)</span> : null}
+                        </p>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-slate-500">{it.document_ids.map(name).join(", ")}</p>
+                  )
+                ) : (
+                  <p className={cn("text-sm text-slate-600")}>{it.suggestion}</p>
+                )}
               </div>
             </li>
           ))}

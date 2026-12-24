@@ -187,7 +187,12 @@ _repo: Repository | None = None
 def get_repo() -> Repository:
     global _repo
     if _repo is None:
-        _repo = JsonRepository()
+        if settings.db_provider == "supabase":
+            from app.db.supabase_repo import SupabaseRepository
+
+            _repo = SupabaseRepository()
+        else:
+            _repo = JsonRepository()
     return _repo
 
 

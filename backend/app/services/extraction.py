@@ -10,9 +10,10 @@ from typing import Iterator
 
 from app.models.schemas import DocType, Document, Fact
 from app.providers.base import AIProvider
+from app.services.classification import classify_pages
 from app.services.dateparse import find_amounts, find_dates
 from app.services.ledger import asserted_by_for, assign_status
-from app.services.validation import build_fact, normalize_value
+from app.services.validation import build_fact, is_plausible_value, normalize_value
 
 # ---- label patterns for dates ---------------------------------------------------------------------
 _DATE_LABELS: list[tuple[str, re.Pattern]] = [
@@ -42,25 +43,44 @@ _DURATION = [
     re.compile(r"warrant\w*[^.\n]{0,30}?(\d{1,2})\s*(year|yr|month)s?\b", re.I),
 ]
 
-_PRODUCT = re.compile(r"(?:product(?:\s+name)?|item(?:\s+description)?|model(?:\s+name)?|device|description)\s*[:\-]\s*(?P<v>.+)", re.I)
-_SELLER = re.compile(r"(?:sold by|seller(?:\s+name)?|vendor|merchant|store(?:\s+name)?|dealer)\s*[:\-]\s*(?P<v>.+)", re.I)
-_PAY_METHOD = re.compile(r"(?:payment\s+(?:method|mode)|mode of payment|paid\s+(?:via|using|by))\s*[:\-]?\s*(?P<v>.+)", re.I)
-_PAY_REF = re.compile(r"(?:transaction\s+(?:id|ref(?:erence)?(?:\s+no)?)|utr(?:\s+no)?|txn\s+id|reference\s+(?:id|no|number))\s*[:\-#]?\s*(?P<v>[A-Za-z0-9]{6,})", re.I)
+_PRODUCT = re.compile(r"(?:^(?:product\s+name|item\s+description|device\s+name)\s+|(?:\b(?:product(?:\s+name)?|item(?:\s+description)?|device(?:\s+name)?)\s*[:\-]\s*))(?P<v>[^\n]+)", re.I)
+_MODEL = re.compile(r"\bmodel(?:\s+name|\s+no|\s+number)?\s*[:\-]\s*(?P<v>[^\n]+)", re.I)
+_SELLER = re.compile(r"(?:^(?:sold\s+by|seller\s+name|vendor\s+name|merchant\s+name|store\s+name|dealer\s+name)\s+|(?:^|\s)(?:sold\s+by|seller(?:\s+name)?|vendor(?:\s+name)?|merchant(?:\s+name)?|store(?:\s+name)?|dealer(?:\s+name)?)\s*[:\-]\s*)(?P<v>[^\n]+)", re.I)
+_PAY_METHOD = re.compile(r"\b(?:payment\s+(?:method|mode)|mode\s+of\s+payment|paid\s+(?:via|using|by))(?:\s*[:\-]\s*|\s+)(?P<v>[^\n]+)", re.I)
+_PAY_REF = re.compile(r"\b(?:transaction\s+(?:id|ref(?:erence)?(?:\s+(?:no|number))?)|utr(?:\s+(?:no|number))?|txn\s+id|payment\s+ref(?:erence)?(?:\s+(?:no|number))?|reference\s+(?:id|no|number))(?:\s*[:\-#]\s*|\s+)(?P<v>[A-Za-z0-9][A-Za-z0-9\-_/]{4,})", re.I)
+_INVOICE_NO = re.compile(r"\b(?:invoice\s+(?:no|number|#)|bill\s+(?:no|number|#))(?:\s*[:\-#]\s*|\s+)(?P<v>[A-Za-z0-9][A-Za-z0-9\-_/]{3,})", re.I)
+_ORDER_ID = re.compile(r"\b(?:order\s+(?:id|no|number|#))(?:\s*[:\-#]\s*|\s+)(?P<v>[A-Za-z0-9][A-Za-z0-9\-_/]{3,})", re.I)
 
-# amount label priority: lower number wins. Subtotals/tax lines are deliberately excluded.
+# Known field labels so a value captured on one line never swallows the next column/label.
+_NEXT_LABEL_STOP = re.compile(
+    r"\s+(?:transaction\s+(?:id|ref|reference)|payment\s+(?:status|method|mode|date)|order\s+id|invoice\s+(?:no|number|date)|model\s*[:\-]|quantity\s*[:\-]|unit\s+price|discount\s*[:\-]|tax\s*[:\-]|final\s+(?:invoice\s+)?amount)",
+    re.I,
+)
+
+# amount label priority: lower number wins. Subtotals/tax/discount lines are excluded per-line.
 _AMOUNT_LABELS: list[tuple[int, re.Pattern]] = [
-    (1, re.compile(r"(?:grand total|total amount(?: paid| payable)?|amount paid|total paid|net (?:amount|payable))", re.I)),
-    (2, re.compile(r"(?:invoice (?:total|value|amount)|amount|total)(?!\s*(?:tax|gst))", re.I)),
+    (1, re.compile(r"\b(?:final\s+invoice\s+amount|final\s+amount|grand\s+total|total\s+amount(?:\s+paid|\s+payable)?|amount\s+paid|total\s+paid|net\s+(?:amount|payable))\b", re.I)),
+    (2, re.compile(r"\b(?:invoice\s+(?:total|value|amount)|amount|total)\b(?!\s*(?:tax|gst))", re.I)),
 ]
+_LINE_TAX_DISCOUNT = re.compile(r"^\s*(?:sub\s*-?\s*total|tax|gst|cgst|sgst|igst|discount)\b", re.I)
 _BARE_AMOUNT = re.compile(r"\b([0-9][0-9,]*(?:\.[0-9]{1,2})?)\b")
 
-_STATEMENT_KEYWORDS = re.compile(r"warrant|refund|replace|reject|declin|not covered|expired|unable|cannot|can't|repair|void|goodwill|out of", re.I)
+_STATEMENT_KEYWORDS = re.compile(r"warrant|refund|replace|reject|declin|not covered|expired|unable|cannot|can't|repair|void|goodwill|out of|delivered|reviewing|not yet been approved", re.I)
 _STATEMENT_DOCTYPES = {DocType.seller_response, DocType.complaint_record, DocType.chat_screenshot, DocType.other}
 
 
 def _clean_value(v: str, max_len: int = 120) -> str:
+    v = _NEXT_LABEL_STOP.split(v.strip())[0]
     v = re.split(r"\s{3,}|\s\|\s|\t", v.strip())[0]
+    v = re.sub(r"\s*\((?:fictional|synthetic|test|sample)[^)]*\)\s*$", "", v, flags=re.I)
     return v.strip(" .;,")[:max_len]
+
+
+def _clean_payment_method(v: str) -> str:
+    v = _clean_value(v, 60)
+    # Strip trailing notes like "(fictional transaction)".
+    v = re.sub(r"\s*\([^)]*\)\s*$", "", v).strip(" .;,")
+    return v[:45]
 
 
 def _sentences(page_text: str) -> Iterator[str]:
@@ -72,14 +92,33 @@ def _sentences(page_text: str) -> Iterator[str]:
                 yield s
 
 
+_TABLE_LABEL = re.compile(
+    r"^(?:seller(?:\s+name)?|sold\s+by|vendor(?:\s+name)?|merchant(?:\s+name)?|product(?:\s+name)?|model(?:\s+identifier|\s+name|\s+no|\s+number)?|invoice\s+(?:no|number|date)|order\s+(?:id|no|number)|purchase\s+date|payment\s+(?:method|mode|date)|transaction\s+(?:id|ref(?:erence)?(?:\s+(?:no|number))?)|utr(?:\s+(?:no|number))?|final\s+(?:invoice\s+)?amount|grand\s+total|total\s+amount|amount\s+paid|complaint\s+date|response\s+date)\s*:?$",
+    re.I,
+)
+_ABSENCE_STATEMENT = re.compile(r"^\s*(?:\d+[\.\)]\s*|[-*•]\s*)?(?:no|without|missing|absent)\s+", re.I)
+
+
 def _segments(page_text: str) -> Iterator[str]:
-    """Yield each line, then each sentence (paragraphs re-joined so wrapped email text is handled)."""
+    """Yield each line, adjacent label+value table pairs (with or without colons), and sentences."""
     seen: set[str] = set()
-    for line in page_text.splitlines():
-        s = line.strip()
-        if s and s not in seen:
+    lines = [line.strip() for line in page_text.splitlines() if line.strip()]
+    for s in lines:
+        if s not in seen:
             seen.add(s)
             yield s
+    for i in range(len(lines) - 1):
+        lbl, val = lines[i], lines[i + 1]
+        if lbl.endswith(":") and not val.endswith(":") and len(val) <= 120:
+            pair = f"{lbl} {val}"
+            if pair not in seen:
+                seen.add(pair)
+                yield pair
+        elif _TABLE_LABEL.match(lbl) and not _TABLE_LABEL.match(val) and len(val) <= 120:
+            pair = f"{lbl} {val}"
+            if pair not in seen:
+                seen.add(pair)
+                yield pair
     for para in re.split(r"\n\s*\n", page_text):
         joined = re.sub(r"\s+", " ", para).strip()
         for sent in re.split(r"(?<=[.!?])\s+(?=[A-Z\"'(])", joined):
@@ -133,29 +172,50 @@ def _candidates_for_page(doc_type: DocType, page_text: str) -> list[dict]:
                 break
         # ---- text fields
         if doc_type in {DocType.invoice, DocType.warranty_certificate, DocType.payment_proof, DocType.product_listing, DocType.complaint_record, DocType.other}:
+            invm = _INVOICE_NO.search(seg)
+            if invm:
+                val = invm.group("v").strip(" .;,")
+                if is_plausible_value("invoice_number", val):
+                    out.append({"field": "invoice_number", "value": val, "supporting_text": seg, "confidence": 0.92})
+            ordm = _ORDER_ID.search(seg)
+            if ordm:
+                val = ordm.group("v").strip(" .;,")
+                if is_plausible_value("order_id", val):
+                    out.append({"field": "order_id", "value": val, "supporting_text": seg, "confidence": 0.92})
             pm = _PRODUCT.search(seg)
             if pm and not re.match(r"(?i)\s*(?:warranty|payment|gst|tax)", pm.group("v")):
-                out.append({"field": "product_name", "value": _clean_value(pm.group("v")), "supporting_text": seg, "confidence": 0.9})
+                out.append({"field": "product_name", "value": _clean_value(pm.group("v")), "supporting_text": seg, "confidence": 0.92})
+            elif not pm:
+                mm = _MODEL.search(seg)
+                if mm and not re.match(r"(?i)\s*(?:warranty|payment|gst|tax)", mm.group("v")):
+                    out.append({"field": "product_name", "value": _clean_value(mm.group("v")), "supporting_text": seg, "confidence": 0.78})
         sm = _SELLER.search(seg)
         if sm:
-            out.append({"field": "seller_name", "value": _clean_value(sm.group("v")), "supporting_text": seg, "confidence": 0.9})
+            val = _clean_value(sm.group("v"))
+            if is_plausible_value("seller_name", val):
+                out.append({"field": "seller_name", "value": val, "supporting_text": seg, "confidence": 0.9})
         pmm = _PAY_METHOD.search(seg)
         if pmm:
-            out.append({"field": "payment_method", "value": _clean_value(pmm.group("v"), 60), "supporting_text": seg, "confidence": 0.85})
+            val = _clean_payment_method(pmm.group("v"))
+            if is_plausible_value("payment_method", val):
+                out.append({"field": "payment_method", "value": val, "supporting_text": seg, "confidence": 0.9})
         prm = _PAY_REF.search(seg)
         if prm:
-            out.append({"field": "payment_reference", "value": prm.group("v"), "supporting_text": seg, "confidence": 0.9})
+            val = prm.group("v").strip(" .;,")
+            if is_plausible_value("payment_reference", val):
+                out.append({"field": "payment_reference", "value": val, "supporting_text": seg, "confidence": 0.92})
         # ---- purchase amount (one per page: best label priority wins)
         if doc_type in {DocType.invoice, DocType.payment_proof, DocType.product_listing, DocType.other}:
             for prio, label in _AMOUNT_LABELS:
                 lm = label.search(seg)
-                if not lm or re.search(r"sub\s*-?\s*total|tax|gst|discount", seg, re.I):
+                if not lm or _LINE_TAX_DISCOUNT.match(seg):
                     continue
-                amounts = find_amounts(seg[lm.end():])
+                tail = seg[lm.end():]
+                amounts = find_amounts(tail)
                 if amounts:
                     raw = amounts[0].raw
                 else:
-                    bm = _BARE_AMOUNT.search(seg[lm.end():])
+                    bm = _BARE_AMOUNT.search(tail)
                     raw = bm.group(1) if bm and len(bm.group(1).replace(",", "")) >= 3 else None
                 if raw and (best_amount is None or prio < best_amount[0]):
                     best_amount = (prio, {"field": "purchase_amount", "value": raw, "supporting_text": seg, "confidence": 0.95 if prio == 1 else 0.8})
@@ -163,11 +223,20 @@ def _candidates_for_page(doc_type: DocType, page_text: str) -> list[dict]:
 
     if best_amount:
         out.append(best_amount[1])
-    # ---- notable statements (whole sentences only, so quotes are meaningful and not wrapped-line fragments)
+    # Fallback header-line seller detection on invoice pages when no explicit "Seller:" label exists.
+    if doc_type == DocType.invoice and not any(c["field"] == "seller_name" for c in out):
+        for line in [ln.strip() for ln in page_text.splitlines() if ln.strip()][:6]:
+            if re.search(r"\b(?:store|electronics|technologies|private limited|pvt\.?\s*ltd|retail|corp|inc|traders|mart|enterprises)\b", line, re.I) and not re.search(r"\b(?:invoice|receipt|order|claimkit|sample)\b", line, re.I):
+                if is_plausible_value("seller_name", line):
+                    out.append({"field": "seller_name", "value": line[:100], "supporting_text": line, "confidence": 0.82})
+                    break
+    # ---- notable statements (whole sentences only, skipping absence/limitation bullets)
     if doc_type in _STATEMENT_DOCTYPES:
         for sent in _sentences(page_text):
             if statements >= 6:
                 break
+            if _ABSENCE_STATEMENT.match(sent):
+                continue
             if _STATEMENT_KEYWORDS.search(sent) and 30 < len(sent) <= 400 and not re.search(r"\b(?:From|Subject|Date|To)\s*:", sent):
                 out.append({"field": "important_statement", "value": sent, "supporting_text": sent, "confidence": 0.7})
                 statements += 1
@@ -177,11 +246,12 @@ def _candidates_for_page(doc_type: DocType, page_text: str) -> list[dict]:
 def extract_facts(doc: Document, ai: AIProvider) -> tuple[list[Fact], list[str]]:
     """Extract facts from one processed document. Returns (facts, warnings)."""
     warnings: list[str] = []
-    asserted_by = asserted_by_for(doc.doc_type)
+    page_types = classify_pages(doc.pages, fallback_type=doc.doc_type)
     facts: list[Fact] = []
-    seen: set[tuple[str, str | None, str]] = set()
+    seen: dict[tuple[str, str | None, str], int] = {}
 
-    def accept(cand: dict, page: int, method: str) -> None:
+    def accept(cand: dict, page: int, method: str, page_dtype: DocType) -> None:
+        page_asserted_by = asserted_by_for(page_dtype)
         fact, reason = build_fact(
             doc.pages,
             case_id=doc.case_id,
@@ -191,7 +261,7 @@ def extract_facts(doc: Document, ai: AIProvider) -> tuple[list[Fact], list[str]]
             supporting_text=cand["supporting_text"],
             page=page,
             confidence=float(cand.get("confidence", 0.8)),
-            asserted_by=asserted_by,
+            asserted_by=page_asserted_by,
             extraction_method=method,
         )
         if not fact:
@@ -199,16 +269,20 @@ def extract_facts(doc: Document, ai: AIProvider) -> tuple[list[Fact], list[str]]
             return
         if doc.text_source == "ocr":
             fact.confidence = round(min(fact.confidence, 0.85) * 0.9, 2)
+        assign_status(fact, doc, effective_doc_type=page_dtype)
         key = (fact.field, fact.normalized_value, fact.value if fact.field in {"important_statement"} else "")
         if key in seen:
+            idx = seen[key]
+            if fact.confidence > facts[idx].confidence:
+                facts[idx] = fact
             return
-        seen.add(key)
-        assign_status(fact, doc)
+        seen[key] = len(facts)
         facts.append(fact)
 
     for page_no, text in enumerate(doc.pages, start=1):
-        for cand in _candidates_for_page(doc.doc_type, text):
-            accept(cand, page_no, "rule")
+        page_dtype = page_types[page_no - 1][0] if page_no - 1 < len(page_types) else doc.doc_type
+        for cand in _candidates_for_page(page_dtype, text):
+            accept(cand, page_no, "rule", page_dtype)
 
     # Optional LLM pass: can only ADD grounded facts for fields the rules did not find.
     if ai.available():
@@ -221,6 +295,7 @@ def extract_facts(doc: Document, ai: AIProvider) -> tuple[list[Fact], list[str]]
                 page = int(item.get("page", 1))
             except (TypeError, ValueError):
                 page = 1
+            page_dtype = page_types[page - 1][0] if 1 <= page <= len(page_types) else doc.doc_type
             accept(
                 {
                     "field": field,
@@ -230,6 +305,7 @@ def extract_facts(doc: Document, ai: AIProvider) -> tuple[list[Fact], list[str]]
                 },
                 page,
                 "gemini",
+                page_dtype,
             )
     return facts, warnings
 

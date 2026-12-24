@@ -5,7 +5,10 @@ from pathlib import Path
 
 _TMP = tempfile.mkdtemp(prefix="claimkit-tests-")
 os.environ["DATA_DIR"] = _TMP
+os.environ["DB_PROVIDER"] = "json"
+os.environ["STORAGE_PROVIDER"] = "local"
 os.environ["SUPABASE_JWT_SECRET"] = ""
+os.environ["ALLOW_DEMO_MODE"] = "true"
 os.environ["AI_PROVIDER"] = "rules"
 os.environ["OCR_PROVIDER"] = "none"  # tests must not depend on a local Tesseract install
 

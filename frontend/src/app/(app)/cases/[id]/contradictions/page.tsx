@@ -38,6 +38,8 @@ export default function ContradictionsPage() {
   if (!hasAnalysis) return <NotAnalyzed />;
 
   const groundedCount = facts.filter((f) => f.char_start != null && f.char_end != null).length;
+  const verifiedCount = facts.filter((f) => f.status === "verified" || f.status === "user_corrected").length;
+  const claimsCount = facts.filter((f) => f.status === "seller_claim" || f.status === "user_claim").length;
   const unverifiedCount = facts.filter((f) => f.status === "unverified").length;
   const main = findings.filter((f) => f.type !== "missing_evidence");
   const conflicts = main.filter((f) => f.severity === "high" || f.severity === "medium");
@@ -51,7 +53,11 @@ export default function ContradictionsPage() {
           {groundedCount}/{facts.length} facts grounded
         </span>
         <span className="text-emerald-700">·</span>
-        <span>{unverifiedCount} unverified quotes</span>
+        <span>{verifiedCount} verified</span>
+        <span className="text-emerald-700">·</span>
+        <span>{claimsCount} claims</span>
+        <span className="text-emerald-700">·</span>
+        <span>{unverifiedCount} unverified</span>
         <span className="text-emerald-700">·</span>
         <span>{conflicts.length} contradiction{conflicts.length === 1 ? "" : "s"} flagged</span>
         {summary && (

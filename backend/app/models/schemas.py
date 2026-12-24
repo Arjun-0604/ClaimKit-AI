@@ -43,6 +43,8 @@ AssertedBy = Literal["record", "seller", "user"]
 FactStatus = Literal["verified", "seller_claim", "user_claim", "unverified", "contradicted", "user_corrected"]
 
 FACT_FIELDS = (
+    "invoice_number",
+    "order_id",
     "product_name",
     "seller_name",
     "purchase_date",
@@ -184,12 +186,20 @@ class TimelineEvent(BaseModel):
     evidence: list[EvidenceRef] = Field(default_factory=list)
 
 
+class GapPageRef(BaseModel):
+    document_id: str
+    filename: str
+    page: int
+    quote: str = ""
+
+
 class GapItem(BaseModel):
     key: str
     label: str
     weight: int
     status: Literal["found", "missing"]
     document_ids: list[str] = Field(default_factory=list)
+    page_refs: list[GapPageRef] = Field(default_factory=list)
     suggestion: str = ""
 
 

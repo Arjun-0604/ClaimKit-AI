@@ -42,12 +42,13 @@ def _best(facts: list[Fact], field: str) -> Fact | None:
     cands = [f for f in facts if f.field == field and f.value]
     if not cands:
         return None
-    pri = {"user_corrected": 0, "verified": 1, "unverified": 2, "user_claim": 3, "contradicted": 4, "seller_claim": 5}
+    pri = {"user_corrected": 0, "verified": 1, "contradicted": 2, "user_claim": 3, "unverified": 4, "seller_claim": 5}
     return sorted(cands, key=lambda f: (pri.get(f.status, 9), -f.confidence))[0]
 
 
 def _record_best(facts: list[Fact], field: str) -> Fact | None:
-    return _best([f for f in facts if f.asserted_by in {"record"} or f.extraction_method == "manual"], field)
+    rec = [f for f in facts if (f.asserted_by == "record" or f.extraction_method == "manual") and f.status != "unverified"]
+    return _best(rec, field) or _best([f for f in facts if f.asserted_by == "record" or f.extraction_method == "manual"], field)
 
 
 def suggested_next_steps(findings: list[Finding], gaps: GapReport) -> list[str]:
@@ -76,8 +77,8 @@ def summary_text(lang: str, case: Case, facts: list[Fact], findings: list[Findin
     wexp = _record_best(facts, "warranty_expiry_date")
     n_contra = len([f for f in findings if f.severity in {"high", "medium"} and f.type != "missing_evidence" and f.type != "coverage_assessment"])
     n_missing = len([i for i in gaps.items if i.status == "missing"])
-    pn = product.value if product else (case.product_name or "not stated")
-    sn = seller.value if seller else (case.seller_name or "not stated")
+    pn = product.value if product else "not found"
+    sn = seller.value if seller else "not found"
     if lang == "ta":
         return (
             f"வழக்கு சுருக்கம்: இந்த வழக்கில் {n_docs} ஆவணங்கள் பகுப்பாய்வு செய்யப்பட்டன. தயாரிப்பு: {pn}. விற்பனையாளர்: {sn}. "

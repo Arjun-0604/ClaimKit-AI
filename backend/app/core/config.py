@@ -50,6 +50,8 @@ class Settings:
     gemini_model: str = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
     # --- OCR provider ---
     ocr_provider: str = os.environ.get("OCR_PROVIDER", "tesseract")  # "tesseract" or "none"
+    # --- Database provider ---
+    db_provider: str = os.environ.get("DB_PROVIDER", "json")  # "json" or "supabase"
     # --- Storage provider ---
     storage_provider: str = os.environ.get("STORAGE_PROVIDER", "local")  # "local" or "supabase"
     supabase_url: str = os.environ.get("SUPABASE_URL", "").rstrip("/")

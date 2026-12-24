@@ -98,12 +98,20 @@ export interface TimelineEvent {
   evidence: EvidenceRef[];
 }
 
+export interface GapPageRef {
+  document_id: string;
+  filename: string;
+  page: number;
+  quote: string;
+}
+
 export interface GapItem {
   key: string;
   label: string;
   weight: number;
   status: "found" | "missing";
   document_ids: string[];
+  page_refs?: GapPageRef[];
   suggestion: string;
 }
 
@@ -171,7 +179,10 @@ export interface CaseSummary {
   trust: {
     facts_total: number;
     facts_grounded: number;
+    facts_verified?: number;
     unverified_count: number;
+    seller_claim_count?: number;
+    user_claim_count?: number;
     contradiction_count: number;
     readiness_score: number;
   };
